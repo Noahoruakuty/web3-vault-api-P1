@@ -1,0 +1,123 @@
+from fastapi import FastAPI, Depends
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from fastapi import HTTPException # 记得在文件开头导入这个，用于报错
+
+
+# 🌟 1. 把我们昨天造好的图纸和引擎引进来
+import models
+from database import SessionLocal, engine
+
+# 🌟 2. 安全起见：告诉程序，每次启动时去数据库看一眼，表不在的话就建一下
+models.Base.metadata.create_all(bind=engine)
+
+app = FastAPI()
+
+# 我们的数据校验门神（保持不变）
+class KinematicsInput(BaseModel):
+    v0: float = Field(..., description="初速度 (m/s)")
+    a: float = Field(..., description="加速度 (m/s^2)")
+    t: float = Field(..., ge=0, description="运动时间 (s)，不能为负数")
+
+# 🌟 3. 这是我们的“工作台调度员”
+# 每次有请求来，它给一个 db 会话；请求结束，它负责把 db 关掉释放资源
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+# 🌟 4. 接口升级：注意参数里多了一个 db: Session = Depends(get_db)
+@app.post("/calculate/displacement")
+async def calculate_displacement(data: KinematicsInput, db: Session = Depends(get_db)):
+    # 【第一步：纯物理计算】
+    s = data.v0 * data.t + 0.5 * data.a * (data.t ** 2)
+    final_result = round(s, 2)
+    
+    # 【第二步：数据库操作 - "装箱打包"】
+    # 按照 models.py 里的图纸，造一条新数据
+    db_record = models.CalculationRecord(
+        v0=data.v0,
+        a=data.a,
+        t=data.t,
+        result=final_result
+    )
+    
+    # 把数据放到工作台上
+    db.add(db_record)
+    # 🌟 核心动作：提交！真正写入物理硬盘上的 physics.db
+    db.commit()
+    # 刷新一下这条数据，主要是为了获取数据库自动给它分配的 ID
+    db.refresh(db_record)
+    
+    # 【第三步：返回给前端】
+    return {
+        "status": "success",
+        "message": "计算完成，并已永久保存至数据库！",
+        "saved_id": db_record.id,  # 把数据库分配的身份证号也返回去
+        "result": {
+            "displacement_meters": final_result
+        }
+    }
+@app.get("/history")
+async def get_calculation_history(db: Session = Depends(get_db)):
+    # 【核心查询动作】
+    # 告诉 db：去 CalculationRecord 这张表里，把所有数据 (.all()) 都给我拿出来！
+    # order_by(...) 是让数据按照创建时间“倒序”排列，最新的记录排在最前面
+    records = db.query(models.CalculationRecord).order_by(models.CalculationRecord.created_at.desc()).all()
+    
+    # 就算数据库是空的，它也会聪明地返回一个空列表 []
+    return {
+        "status": "success",
+        "total_count": len(records),
+        "data": records
+    }
+
+@app.delete("/history/{record_id}")
+async def delete_calculation_record(record_id: int, db: Session = Depends(get_db)):
+    # 1. 启动雷达精准定位：去数据库里找 id 等于你传进来的 record_id 的那条数据
+    record = db.query(models.CalculationRecord).filter(models.CalculationRecord.id == record_id).first()
+    
+    # 2. 边界防御（异常处理）：如果在这个坐标没找到数据，直接抛出 404 错误
+    if not record:
+        raise HTTPException(status_code=404, detail=f"找不到 ID 为 {record_id} 的物理记录")
+        
+    # 3. 物理抹除并盖章生效
+    db.delete(record)
+    db.commit()
+    
+    return {
+        "status": "success", 
+        "message": f"物理计算记录 {record_id} 已被永久销毁！"
+    }
+# 🌟 新增：更新/修改指定的物理计算记录
+@app.put("/history/{record_id}")
+async def update_calculation_record(record_id: int, new_v0: float, new_a: float, new_t: float, db: Session = Depends(get_db)):
+    
+    # 1. 雷达定位：先去数据库里找到这条记录 (和 DELETE 一模一样的逻辑)
+    record = db.query(models.CalculationRecord).filter(models.CalculationRecord.id == record_id).first()
+    
+    # 2. 边界防御：如果没找到，直接熔断报错 404
+    if not record:
+        raise HTTPException(status_code=404, detail=f"找不到 ID 为 {record_id} 的物理记录")
+        
+    # 3. 核心更新逻辑：直接像修改普通 Python 对象一样修改它的属性
+    record.v0 = new_v0
+    record.a = new_a
+    record.t = new_t
+    
+    # 4. 重新计算新的位移结果 (物理公式重载！)
+    record.result = (new_v0 * new_t) + (0.5 * new_a * (new_t ** 2))
+    
+    # 5. 盖章生效，写入硬盘！
+    db.commit()
+    # 刷新一下对象，获取数据库最新状态
+    db.refresh(record)
+    
+    return {
+        "status": "success",
+        "message": f"记录 {record_id} 更新成功！",
+        "updated_data": record
+    }

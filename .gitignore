@@ -1,0 +1,10 @@
+.env
+echo "pg_data/" >> .gitignore
+echo "*.db" >> .gitignore
+echo ".venv/" >> .gitignore
+echo "__pycache__/" >> .gitignore
+
+pg_data/
+*.db
+.venv/
+__pycache__/

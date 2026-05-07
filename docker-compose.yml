@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  # 🟢 引擎 1：数据库集装箱
+  db:
+    image: postgres:15-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: lambda_admin
+      POSTGRES_PASSWORD: supersecret
+      POSTGRES_DB: eth_whales
+    ports:
+      - "5433:5432"
+    volumes:
+      - pg_data_docker:/var/lib/postgresql/data  # 挂载一个新的数据卷
+
+  # 🔵 引擎 2：你的 Web3 金库 API 集装箱
+  api:
+    build: .   # 告诉 compose 去当前目录找你的 Dockerfile 现场打包
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db     # 物理依赖：必须等数据库启动后，API 才能启动
+    environment:
+      # 🚨 极其致命的覆盖：在 Docker 的内部网络里，数据库不在 localhost！它的名字叫 "db"！
+      - DATABASE_URL=postgresql+asyncpg://lambda_admin:supersecret@db:5432/eth_whales
+
+volumes:
+  pg_data_docker:
